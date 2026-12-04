@@ -19,9 +19,18 @@ to a user-owned directory means `kumo --update` works without `sudo`.
 ### Homebrew (macOS/Linux)
 
 ```bash
-brew tap sergi-learns-devops/kumo https://github.com/sergi-learns-devops/kumo
-brew install kumo
+brew trust sergi-learns-devops/kumo
+brew tap sergi-learns-devops/kumo
+brew install kumo-cli
 ```
+
+Recent Homebrew versions require you to trust third-party taps before they can load
+formulae (that is the `brew trust` step).
+
+The formula is named `kumo-cli` because homebrew-core already ships an unrelated
+formula called `kumo` (a Java word-cloud tool). The installed command is still `kumo`.
+If you have that other `kumo` installed, remove it first with `brew uninstall kumo`,
+since both provide a `kumo` binary.
 
 ### From source
 
@@ -54,6 +63,8 @@ make uninstall
 # or manually:
 rm -f /usr/local/bin/kumo
 rm -rf ~/.kumo
+# installed with Homebrew:
+brew uninstall kumo-cli
 ```
 
 ## Updating
@@ -64,7 +75,9 @@ rm -rf ~/.kumo
 kumo --update
 ```
 
-Checks GitHub for the latest release and updates the binary in place.
+Checks GitHub for the latest release and updates the binary in place. If kumo was
+installed with Homebrew, it leaves the binary untouched and tells you to run
+`brew upgrade kumo-cli` instead.
 
 ### One-liner (same as install)
 
@@ -75,7 +88,7 @@ curl -fsSL https://raw.githubusercontent.com/sergi-learns-devops/kumo/main/insta
 ### Homebrew
 
 ```bash
-brew upgrade kumo
+brew upgrade kumo-cli
 ```
 
 ### From source

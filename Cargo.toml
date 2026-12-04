@@ -1,6 +1,6 @@
 [package]
 name = "kumo"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 description = "Cloud instance type recommender (GCP, AWS & Azure)"
 license = "MIT"

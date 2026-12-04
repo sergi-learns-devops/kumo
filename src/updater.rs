@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fs;
 use std::io::Read;
 
@@ -5,6 +6,20 @@ const REPO: &str = "sergi-learns-devops/kumo";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn self_update() {
+    // Homebrew-managed installs must be upgraded with brew: overwriting the
+    // binary inside the Cellar would leave Homebrew out of sync with disk.
+    if let Ok(exe) = std::env::current_exe() {
+        let resolved = fs::canonicalize(&exe).unwrap_or(exe);
+        if is_homebrew_install(&resolved) {
+            eprintln!(
+                "  \x1b[33m⚠ kumo is managed by Homebrew ({})\x1b[0m",
+                resolved.display()
+            );
+            eprintln!("  Update it with:  \x1b[1mbrew upgrade kumo-cli\x1b[0m");
+            return;
+        }
+    }
+
     eprintln!("  \x1b[2m⟳ Checking for updates...\x1b[0m");
 
     // 1. Get latest release from GitHub API
@@ -22,10 +37,28 @@ pub fn self_update() {
         std::process::exit(1);
     }
 
-    // 2. Compare versions
-    if latest.trim_start_matches('v') == CURRENT_VERSION {
-        eprintln!("  \x1b[32m✓ Already up to date (v{})\x1b[0m", CURRENT_VERSION);
-        return;
+    // 2. Compare versions numerically (never "update" to an older or equal release)
+    match compare_versions(&latest, CURRENT_VERSION) {
+        Some(Ordering::Equal) => {
+            eprintln!("  \x1b[32m✓ Already up to date (v{})\x1b[0m", CURRENT_VERSION);
+            return;
+        }
+        Some(Ordering::Less) => {
+            eprintln!(
+                "  \x1b[32m✓ Already up to date (v{} is newer than the latest release v{})\x1b[0m",
+                CURRENT_VERSION,
+                latest.trim_start_matches('v')
+            );
+            return;
+        }
+        Some(Ordering::Greater) => {}
+        None => {
+            eprintln!(
+                "  \x1b[31mError: cannot compare versions (running '{}', latest release '{}')\x1b[0m",
+                CURRENT_VERSION, latest
+            );
+            std::process::exit(1);
+        }
     }
 
     eprintln!(
@@ -344,4 +377,113 @@ fn flate2_decode(mut reader: impl Read) -> Result<impl Read, String> {
         .map_err(|e| format!("Decompression failed: {:?}", e))?;
 
     Ok(std::io::Cursor::new(decompressed))
+}
+
+/// True if the executable lives inside a Homebrew Cellar, e.g.
+/// /opt/homebrew/Cellar/kumo-cli/0.5.1/bin/kumo (Apple Silicon),
+/// /usr/local/Cellar/... (Intel macOS) or /home/linuxbrew/.linuxbrew/Cellar/... (Linux).
+fn is_homebrew_install(path: &std::path::Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "Cellar")
+}
+
+/// Parse "v0.5.1", "0.5.1" or "0.4" into numeric components.
+/// Returns None if any component is not a plain number.
+fn parse_version(v: &str) -> Option<Vec<u64>> {
+    let body = v.strip_prefix('v').unwrap_or(v);
+    if body.is_empty() {
+        return None;
+    }
+    body.split('.').map(|p| p.parse::<u64>().ok()).collect()
+}
+
+/// Compare two versions numerically (missing components count as 0, so
+/// "0.4" == "0.4.0" and "0.10.0" > "0.9.0"). Returns how `remote` compares to `local`.
+fn compare_versions(remote: &str, local: &str) -> Option<Ordering> {
+    let mut r = parse_version(remote)?;
+    let mut l = parse_version(local)?;
+    let len = r.len().max(l.len());
+    r.resize(len, 0);
+    l.resize(len, 0);
+    Some(r.cmp(&l))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn newer_remote_is_greater() {
+        assert_eq!(compare_versions("v0.5.2", "0.5.1"), Some(Ordering::Greater));
+        assert_eq!(compare_versions("v0.6.0", "0.5.9"), Some(Ordering::Greater));
+        // Numeric, not lexicographic: 0.10.0 is newer than 0.9.0
+        assert_eq!(compare_versions("v0.10.0", "0.9.0"), Some(Ordering::Greater));
+        assert_eq!(compare_versions("v1.0.0", "0.99.99"), Some(Ordering::Greater));
+    }
+
+    #[test]
+    fn equal_versions_are_equal() {
+        assert_eq!(compare_versions("v0.5.1", "0.5.1"), Some(Ordering::Equal));
+        // Missing components count as zero ("v0.4" was a real release tag)
+        assert_eq!(compare_versions("v0.4", "0.4.0"), Some(Ordering::Equal));
+    }
+
+    #[test]
+    fn older_remote_is_less_so_we_never_downgrade() {
+        // Running a dev build ahead of the latest published release
+        assert_eq!(compare_versions("v0.5.1", "0.5.2"), Some(Ordering::Less));
+        assert_eq!(compare_versions("v0.4", "0.4.1"), Some(Ordering::Less));
+    }
+
+    #[test]
+    fn unparsable_versions_return_none() {
+        assert_eq!(compare_versions("latest", "0.5.1"), None);
+        assert_eq!(compare_versions("v1..2", "0.5.1"), None);
+        assert_eq!(compare_versions("", "0.5.1"), None);
+        assert_eq!(compare_versions("v0.5.1", "0.5.2-rc1"), None);
+        assert_eq!(compare_versions("v99999999999999999999999.0", "0.5.1"), None);
+    }
+
+    #[test]
+    fn detects_homebrew_cellar_paths() {
+        assert!(is_homebrew_install(Path::new("/opt/homebrew/Cellar/kumo-cli/0.5.1/bin/kumo")));
+        assert!(is_homebrew_install(Path::new("/usr/local/Cellar/kumo-cli/0.5.1/bin/kumo")));
+        assert!(is_homebrew_install(Path::new("/home/linuxbrew/.linuxbrew/Cellar/kumo-cli/0.5.1/bin/kumo")));
+    }
+
+    #[test]
+    fn non_homebrew_paths_are_not_detected() {
+        assert!(!is_homebrew_install(Path::new("/Users/me/.local/bin/kumo")));
+        assert!(!is_homebrew_install(Path::new("/usr/local/bin/kumo")));
+        // The bin symlink dir alone is not the Cellar; the path is canonicalized before checking
+        assert!(!is_homebrew_install(Path::new("/opt/homebrew/bin/kumo")));
+        // "Cellar" must be a whole path component, not a substring
+        assert!(!is_homebrew_install(Path::new("/home/me/MyCellarStuff/kumo")));
+    }
+
+    #[test]
+    fn sha256_matches_known_vector() {
+        // NIST test vector for "abc"
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn valid_release_tags_are_accepted() {
+        assert!(is_valid_tag("v0.5.1"));
+        assert!(is_valid_tag("0.5.1"));
+        assert!(is_valid_tag("v1.0"));
+    }
+
+    #[test]
+    fn malformed_release_tags_are_rejected() {
+        assert!(!is_valid_tag(""));
+        assert!(!is_valid_tag("v"));
+        assert!(!is_valid_tag("latest"));
+        assert!(!is_valid_tag("v0.5.1/../../evil"));
+        assert!(!is_valid_tag("v0.5.1?x=1"));
+        assert!(!is_valid_tag(&format!("v{}", "1.".repeat(30))));
+    }
 }
