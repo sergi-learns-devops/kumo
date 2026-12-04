@@ -18,7 +18,7 @@ help:
 	@echo ""
 	@echo "Installation:"
 	@echo "  install      Build release and install to $(INSTALL_DIR)"
-	@echo "  uninstall    Remove kumo from $(INSTALL_DIR)"
+	@echo "  uninstall    Remove kumo from $(INSTALL_DIR) and ~/.local/bin (and ~/.kumo)"
 	@echo ""
 	@echo "Release:"
 	@echo "  dist         Build release binaries for distribution"
@@ -53,14 +53,14 @@ install: release
 	@chmod +x $(INSTALL_DIR)/$(BINARY)
 	@echo "✓ $(BINARY) v$(VERSION) installed to $(INSTALL_DIR)/$(BINARY)"
 
-## uninstall: Remove kumo from /usr/local/bin
+## uninstall: Remove kumo from /usr/local/bin and ~/.local/bin, plus ~/.kumo
 uninstall:
-	@echo "Removing $(BINARY) from $(INSTALL_DIR)..."
-	@if [ -w "$(INSTALL_DIR)" ]; then \
-		rm -f $(INSTALL_DIR)/$(BINARY); \
-	else \
-		sudo rm -f $(INSTALL_DIR)/$(BINARY); \
-	fi
+	@for dir in $(INSTALL_DIR) $(HOME)/.local/bin; do \
+		if [ -e "$$dir/$(BINARY)" ] || [ -L "$$dir/$(BINARY)" ]; then \
+			echo "Removing $$dir/$(BINARY)..."; \
+			if [ -w "$$dir" ]; then rm -f "$$dir/$(BINARY)"; else sudo rm -f "$$dir/$(BINARY)"; fi; \
+		fi; \
+	done
 	@rm -rf ~/.kumo
 	@echo "✓ $(BINARY) uninstalled"
 
