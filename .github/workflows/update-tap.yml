@@ -1,0 +1,123 @@
+name: Update Homebrew tap
+
+# Keeps the Homebrew formula in sync with each published release: rewrites the
+# url + sha256 entries of Formula/kumo-cli.rb in the sergi-learns-devops/homebrew-kumo tap.
+#
+# One-time setup (maintainer):
+#   1. Create a fine-grained Personal Access Token restricted to the
+#      homebrew-kumo repository with "Contents: Read and write".
+#   2. Store it in THIS repository as the Actions secret HOMEBREW_TAP_TOKEN.
+# Without the secret the job is skipped with a notice; the release is unaffected.
+#
+# Runs automatically after the "Release" workflow succeeds, or manually
+# (Actions > Update Homebrew tap > Run workflow) for an existing tag.
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish to the tap (e.g. v0.5.2)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-tap
+  cancel-in-progress: false
+
+jobs:
+  update-tap:
+    name: Update tap formula
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Check tap token
+        id: token
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN is not set - skipping the tap update."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve release tag
+        if: steps.token.outputs.present == 'true'
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_REF: ${{ github.event.workflow_run.head_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Values come in through env (never interpolated into the script) and are validated.
+          TAG="${INPUT_TAG:-$RUN_REF}"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::warning::'$TAG' is not a version tag; falling back to the latest release."
+            TAG="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Could not determine a vX.Y.Z release tag (got '$TAG')."
+            exit 1
+          fi
+          echo "Publishing $TAG to the tap"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout kumo (helper script)
+        if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@v7
+
+      - name: Checkout tap
+        if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/homebrew-kumo
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Compute checksums from the published release
+        if: steps.token.outputs.present == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          mkdir -p dl sha
+          for p in macos-aarch64 macos-x86_64 linux-aarch64 linux-x86_64; do
+            base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/kumo-${p}"
+            curl -fsSL --retry 3 -o "dl/kumo-${p}.tar.gz" "${base}.tar.gz"
+            actual="$(sha256sum "dl/kumo-${p}.tar.gz" | cut -d' ' -f1)"
+            published="$(curl -fsSL --retry 3 "${base}.sha256" | cut -d' ' -f1)"
+            if [ "$actual" != "$published" ]; then
+              echo "::error::Checksum mismatch for ${p}: tarball=${actual} published=${published}"
+              exit 1
+            fi
+            echo "${actual}  kumo-${p}.tar.gz" > "sha/kumo-${p}.sha256"
+            echo "ok ${p} ${actual}"
+          done
+
+      - name: Rewrite formula
+        if: steps.token.outputs.present == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: python3 scripts/update_tap_formula.py tap/Formula/kumo-cli.rb "$TAG" sha
+
+      - name: Commit and push to the tap
+        if: steps.token.outputs.present == 'true'
+        working-directory: tap
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if git diff --quiet; then
+            echo "Tap already at ${TAG}; nothing to do."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "kumo-cli ${TAG#v}"
+          git push
+          echo "Tap updated to ${TAG}."
